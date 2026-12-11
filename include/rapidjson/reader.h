@@ -1584,46 +1584,56 @@ private:
         // Parse frac = decimal-point 1*DIGIT
         int expFrac = 0;
         size_t decimalPosition;
+        bool hasFractionDigit = false;
         if (!useNanOrInf && Consume(s, '.')) {
             decimalPosition = s.Length();
 
-            if (RAPIDJSON_UNLIKELY(!(s.Peek() >= '0' && s.Peek() <= '9')))
+            // A decimal point without following digits is accepted when the number
+            // ends right after it (e.g. "1."), so that it denotes an integer value.
+            if (RAPIDJSON_UNLIKELY(!(s.Peek() >= '0' && s.Peek() <= '9')) &&
+                RAPIDJSON_UNLIKELY(!(s.Peek() == '\0' || s.Peek() == ',' || s.Peek() == ']' || s.Peek() == '}' ||
+                                     s.Peek() == '/' || s.Peek() == ' ' || s.Peek() == '\t' ||
+                                     s.Peek() == '\n' || s.Peek() == '\r')))
                 RAPIDJSON_PARSE_ERROR(kParseErrorNumberMissFraction, s.Tell());
 
-            if (!useDouble) {
+            if (s.Peek() >= '0' && s.Peek() <= '9') {
+                hasFractionDigit = true;
+
+                if (!useDouble) {
 #if RAPIDJSON_64BIT
-                // Use i64 to store significand in 64-bit architecture
-                if (!use64bit)
-                    i64 = i;
+                    // Use i64 to store significand in 64-bit architecture
+                    if (!use64bit)
+                        i64 = i;
+
+                    while (RAPIDJSON_LIKELY(s.Peek() >= '0' && s.Peek() <= '9')) {
+                        if (i64 > RAPIDJSON_UINT64_C2(0x1FFFFF, 0xFFFFFFFF)) // 2^53 - 1 for fast path
+                            break;
+                        else {
+                            i64 = i64 * 10 + static_cast<unsigned>(s.TakePush() - '0');
+                            --expFrac;
+                            if (i64 != 0)
+                                significandDigit++;
+                        }
+                    }
+
+                    d = static_cast<double>(i64);
+#else
+                    // Use double to store significand in 32-bit architecture
+                    d = static_cast<double>(use64bit ? i64 : i);
+#endif
+                    useDouble = true;
+                }
 
                 while (RAPIDJSON_LIKELY(s.Peek() >= '0' && s.Peek() <= '9')) {
-                    if (i64 > RAPIDJSON_UINT64_C2(0x1FFFFF, 0xFFFFFFFF)) // 2^53 - 1 for fast path
-                        break;
-                    else {
-                        i64 = i64 * 10 + static_cast<unsigned>(s.TakePush() - '0');
+                    if (significandDigit < 17) {
+                        d = d * 10.0 + (s.TakePush() - '0');
                         --expFrac;
-                        if (i64 != 0)
+                        if (RAPIDJSON_LIKELY(d > 0.0))
                             significandDigit++;
                     }
+                    else
+                        s.TakePush();
                 }
-
-                d = static_cast<double>(i64);
-#else
-                // Use double to store significand in 32-bit architecture
-                d = static_cast<double>(use64bit ? i64 : i);
-#endif
-                useDouble = true;
-            }
-
-            while (RAPIDJSON_LIKELY(s.Peek() >= '0' && s.Peek() <= '9')) {
-                if (significandDigit < 17) {
-                    d = d * 10.0 + (s.TakePush() - '0');
-                    --expFrac;
-                    if (RAPIDJSON_LIKELY(d > 0.0))
-                        significandDigit++;
-                }
-                else
-                    s.TakePush();
             }
         }
         else
@@ -1632,11 +1642,6 @@ private:
         // Parse exp = e [ minus / plus ] 1*DIGIT
         int exp = 0;
         if (!useNanOrInf && (Consume(s, 'e') || Consume(s, 'E'))) {
-            if (!useDouble) {
-                d = static_cast<double>(use64bit ? i64 : i);
-                useDouble = true;
-            }
-
             bool expMinus = false;
             if (Consume(s, '+'))
                 ;
@@ -1677,6 +1682,36 @@ private:
 
             if (expMinus)
                 exp = -exp;
+
+            // A number without fraction digits and a non-negative exponent denotes
+            // an integer (e.g. "1e+2" == 100); keep it as an integer when it fits.
+            if (!useDouble && !hasFractionDigit && exp >= 0) {
+                uint64_t v = use64bit ? i64 : i;
+                const uint64_t limit = minus ? RAPIDJSON_UINT64_C2(0x80000000, 0x00000000) :  // 2^63
+                                               RAPIDJSON_UINT64_C2(0xFFFFFFFF, 0xFFFFFFFF);   // 2^64 - 1
+                bool overflow = false;
+                for (int k = 0; k < exp; k++) {
+                    if (RAPIDJSON_UNLIKELY(v > limit / 10)) {
+                        overflow = true;
+                        break;
+                    }
+                    v *= 10;
+                }
+                if (overflow) {
+                    d = static_cast<double>(use64bit ? i64 : i);
+                    useDouble = true;
+                }
+                else if (use64bit || v > 0xFFFFFFFFu) {
+                    i64 = v;
+                    use64bit = true;
+                }
+                else
+                    i = static_cast<unsigned>(v);
+            }
+            else if (!useDouble) {
+                d = static_cast<double>(use64bit ? i64 : i);
+                useDouble = true;
+            }
         }
 
         // Finish parsing, call event according to the type of number.

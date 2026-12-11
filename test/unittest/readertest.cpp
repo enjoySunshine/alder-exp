@@ -126,6 +126,24 @@ TEST(Reader, ParseNumber_Integer) {
     TEST_INTEGER(ParseUintHandler, "2147483648", 2147483648u);       // 2^31 - 1 (cannot be stored in int)
     TEST_INTEGER(ParseUintHandler, "4294967295", 4294967295u);
 
+    // A decimal point at the end of a number denotes an integer value.
+    TEST_INTEGER(ParseUintHandler, "1.", 1u);
+    TEST_INTEGER(ParseUintHandler, "10.", 10u);
+    TEST_INTEGER(ParseUintHandler, "2.", 2u);
+    TEST_INTEGER(ParseUintHandler, "22.", 22u);
+
+    // A number without fraction digits and a non-negative exponent is an integer.
+    TEST_INTEGER(ParseUintHandler, "1e+2", 100u);
+    TEST_INTEGER(ParseUintHandler, "1E2", 100u);
+    TEST_INTEGER(ParseUintHandler, "2e+1", 20u);
+    TEST_INTEGER(ParseUintHandler, "0e100", 0u);                       // Issue #1249
+    TEST_INTEGER(ParseUint64Handler, "1E10", RAPIDJSON_UINT64_C2(0x00000002, 0x540BE400));
+    TEST_INTEGER(ParseUint64Handler, "1e10", RAPIDJSON_UINT64_C2(0x00000002, 0x540BE400));
+    TEST_INTEGER(ParseUint64Handler, "1E+10", RAPIDJSON_UINT64_C2(0x00000002, 0x540BE400));
+    TEST_INTEGER(ParseInt64Handler, "-1E10", static_cast<int64_t>(-10000000000LL));
+    TEST_INTEGER(ParseInt64Handler, "-1e10", static_cast<int64_t>(-10000000000LL));
+    TEST_INTEGER(ParseInt64Handler, "-1E+10", static_cast<int64_t>(-10000000000LL));
+
     TEST_INTEGER(ParseIntHandler, "-123", -123);
     TEST_INTEGER(ParseIntHandler, "-2147483648", static_cast<int32_t>(0x80000000));     // -2^31 (min of int)
 
@@ -207,19 +225,15 @@ static void TestParseDouble() {
 
     TEST_DOUBLE(fullPrecision, "0.0", 0.0);
     TEST_DOUBLE(fullPrecision, "-0.0", -0.0); // For checking issue #289
-    TEST_DOUBLE(fullPrecision, "0e100", 0.0); // For checking issue #1249
+    // "0e100" has no fraction digit and a non-negative exponent, so it is
+    // reported as an integer (see ParseNumber_Integer).
     TEST_DOUBLE(fullPrecision, "1.0", 1.0);
     TEST_DOUBLE(fullPrecision, "-1.0", -1.0);
     TEST_DOUBLE(fullPrecision, "1.5", 1.5);
     TEST_DOUBLE(fullPrecision, "-1.5", -1.5);
     TEST_DOUBLE(fullPrecision, "3.1416", 3.1416);
-    TEST_DOUBLE(fullPrecision, "1E10", 1E10);
-    TEST_DOUBLE(fullPrecision, "1e10", 1e10);
-    TEST_DOUBLE(fullPrecision, "1E+10", 1E+10);
+    // Integer-valued exponents without fraction digits are integer events.
     TEST_DOUBLE(fullPrecision, "1E-10", 1E-10);
-    TEST_DOUBLE(fullPrecision, "-1E10", -1E10);
-    TEST_DOUBLE(fullPrecision, "-1e10", -1e10);
-    TEST_DOUBLE(fullPrecision, "-1E+10", -1E+10);
     TEST_DOUBLE(fullPrecision, "-1E-10", -1E-10);
     TEST_DOUBLE(fullPrecision, "1.234E+10", 1.234E+10);
     TEST_DOUBLE(fullPrecision, "1.234E-10", 1.234E-10);
@@ -381,8 +395,7 @@ static void TestParseDouble() {
         }
     }
 
-    // Issue 1249
-    TEST_DOUBLE(fullPrecision, "0e100", 0.0);
+    // Issue 1249: "0e100" is an integer, covered by ParseNumber_Integer.
 
     // Issue 1251
     TEST_DOUBLE(fullPrecision, "128.74836467836484838364836483643636483648e-336", 0.0);
@@ -654,8 +667,8 @@ static void TestParseNumberError() {
     }
     TEST_NUMBER_ERROR(kParseErrorNumberTooBig, "1e309", 0u, 5u);
 
-    // Miss fraction part in number.
-    TEST_NUMBER_ERROR(kParseErrorNumberMissFraction, "1.", 2u, 2u);
+    // Miss fraction part in number. A trailing decimal point ("1.") is valid,
+    // so only a non-digit after the point is an error.
     TEST_NUMBER_ERROR(kParseErrorNumberMissFraction, "1.a", 2u, 2u);
 
     // Miss exponent in number.
